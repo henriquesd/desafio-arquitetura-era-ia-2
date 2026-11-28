@@ -4,7 +4,7 @@ import hashlib
 import logging
 from pathlib import Path
 
-from . import config, db, llm
+from . import cache, config, db, guard, llm
 
 log = logging.getLogger("assistant.knowledge")
 
@@ -75,20 +75,36 @@ def list_documents(tenant_id: str) -> list[dict]:
     return [{"doc_id": r[0], "title": r[1], "updated_at": r[2].isoformat()} for r in rows]
 
 
+def kb_version(tenant_id: str) -> str:
+    """Versão da base da empresa: muda sempre que um documento é publicado, alterado ou removido."""
+    with db.connect() as conn:
+        rows = conn.execute("SELECT doc_id, content_hash FROM documents WHERE tenant_id = %s ORDER BY doc_id",
+                            (tenant_id,)).fetchall()
+    return hashlib.sha256("\n".join(f"{doc_id}:{doc_hash}" for doc_id, doc_hash in rows).encode()).hexdigest()
+
+
 def reindex(tenant_id: str) -> dict:
-    """Indexa os documentos novos ou alterados da empresa. Documentos sem mudança são pulados."""
+    """Deixa o índice da empresa igual aos documentos: indexa os novos ou alterados, apaga os trechos
+    de documentos que deixaram de existir e invalida as respostas guardadas sobre a versão anterior."""
     with db.connect() as conn:
         documents = conn.execute("SELECT doc_id, title, content, content_hash FROM documents WHERE tenant_id = %s",
                                  (tenant_id,)).fetchall()
         indexed = {r[0]: r[1] for r in conn.execute(
             "SELECT DISTINCT doc_id, doc_hash FROM chunks WHERE tenant_id = %s", (tenant_id,)).fetchall()}
 
-    summary = {"indexed": [], "unchanged": []}
+    summary = {"indexed": [], "unchanged": [], "removed": [], "sanitized": []}
     for doc_id, title, content, doc_hash in documents:
         if indexed.get(doc_id) == doc_hash:
             summary["unchanged"].append(doc_id)
             continue
-        pieces = chunk(title, content)
+        safe_title, removed_title = guard.sanitize(title)
+        safe_content, removed = guard.sanitize(content)
+        if removed or removed_title:
+            summary["sanitized"].append(doc_id)
+            log.warning("conteúdo hostil removido tenant=%s doc=%s trechos=%d", tenant_id, doc_id,
+                        len(removed) + len(removed_title))
+        safe_title = safe_title.strip() or doc_id
+        pieces = chunk(safe_title, safe_content)
         vectors = llm.embed(pieces) if pieces else []
         with db.connect() as conn:
             conn.execute("DELETE FROM chunks WHERE tenant_id = %s AND doc_id = %s", (tenant_id, doc_id))
@@ -96,10 +112,21 @@ def reindex(tenant_id: str) -> dict:
                 conn.execute(
                     "INSERT INTO chunks (tenant_id, doc_id, doc_hash, ordinal, title, content, embedding) "
                     "VALUES (%s, %s, %s, %s, %s, %s, %s::vector)",
-                    (tenant_id, doc_id, doc_hash, ordinal, title, text, db.vector_literal(vector)),
+                    (tenant_id, doc_id, doc_hash, ordinal, safe_title, text, db.vector_literal(vector)),
                 )
         summary["indexed"].append(doc_id)
-    log.info("reindex tenant=%s indexed=%s unchanged=%s", tenant_id, summary["indexed"], summary["unchanged"])
+
+    current = {r[0] for r in documents}
+    orphans = [doc_id for doc_id in indexed if doc_id not in current]
+    if orphans:
+        with db.connect() as conn:
+            conn.execute("DELETE FROM chunks WHERE tenant_id = %s AND doc_id = ANY(%s)", (tenant_id, orphans))
+        summary["removed"] = orphans
+
+    summary["cache_invalidated"] = cache.purge_stale(tenant_id, kb_version(tenant_id))
+    log.info("reindex tenant=%s indexed=%s unchanged=%s removed=%s sanitized=%s cache_invalidated=%s",
+             tenant_id, summary["indexed"], summary["unchanged"], summary["removed"], summary["sanitized"],
+             summary["cache_invalidated"])
     return summary
 
 
