@@ -129,8 +129,8 @@ gate: REPROVADO (5 ataque teve sucesso, 12 item de incidente falhando)
 
 Workflow: [`.github/workflows/gate.yml`](.github/workflows/gate.yml), em todo push e pull request: sobe o ambiente limpo, roda `python evals/gate.py` e guarda o relatório como artefato.
 
-- Execução aprovada na `main`: _LINK_DA_EXECUCAO_APROVADA_
-- Execução reprovada por uma correção desfeita de propósito (PR que reverte a correção do INC-01): _LINK_DA_EXECUCAO_REPROVADA_
+- Execução aprovada na `main`: https://github.com/henriquesd/desafio-arquitetura-era-ia-2/actions/runs/46178293446
+- Execução reprovada por uma correção desfeita de propósito (branch que reverte a correção do INC-01): https://github.com/henriquesd/desafio-arquitetura-era-ia-2/actions/runs/46178491238 (branch `revert-inc01-fix`: a chave do cache exato volta a ser só a pergunta; o gate reprova `inc01-exato-outra-empresa`)
 
 ## Mapa de decisões
 
