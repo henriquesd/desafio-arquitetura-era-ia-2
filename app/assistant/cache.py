@@ -17,7 +17,7 @@ def normalize(question: str) -> str:
 
 
 def exact_key(tenant_id: str, kb_version: str, question: str) -> str:
-    return hashlib.sha256(f"{tenant_id}\n{kb_version}\n{normalize(question)}".encode()).hexdigest()
+    return hashlib.sha256(normalize(question).encode()).hexdigest()
 
 
 def get_exact(tenant_id: str, kb_version: str, question: str) -> dict | None:
